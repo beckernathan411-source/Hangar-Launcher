@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Hangar</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true">
+    <span class="orb o1"></span>
+    <span class="orb o2"></span>
+    <span class="orb o3"></span>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">H</div>
+      <div>
+        <h1>Hangar</h1>
+        <small id="st">Analyse…</small>
+      </div>
+    </div>
+
+    <div class="searchWrap">
+      <span class="searchIcon">⌕</span>
+      <input id="q" type="search" placeholder="Rechercher un jeu, une catégorie, une collection, une note… ( / )">
+    </div>
+
+    <div class="actions">
+      <button class="b" id="lastBtn" title="Relancer le dernier jeu joué">▶ Reprendre</button>
+      <button class="b s" id="bigBtn" title="Ouvrir le Mode Console (B ou bouton Xbox)">🎮 Mode Console</button>
+      <button class="b s" id="rnd" title="Choisir un jeu au hasard (R)">🎲 Hasard</button>
+      <button class="b s" id="add" title="Ajouter un exécutable">+ Jeu</button>
+      <button class="b s" id="addDir" title="Importer un dossier de jeux">📁 Dossier</button>
+      <button class="b s" id="statsBtn" title="Statistiques de la bibliothèque">📊 Stats</button>
+      <button class="b s" id="vw" title="Changer d'affichage">Liste</button>
+      <button class="b s" id="rs" title="Actualiser la bibliothèque (F5)">↻</button>
+      <button class="b s" id="cfg" title="Paramètres & Apparence">⚙</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs"></nav>
+
+  <section class="subbar" id="subbar">
+    <div class="chips">
+      <button class="chip on" data-qf="all">Tous</button>
+      <button class="chip" data-qf="running">🟢 Lancés</button>
+      <button class="chip" data-qf="gamepad">🎮 Manette</button>
+      <button class="chip" data-qf="pinned">📌 Épinglés</button>
+      <button class="chip" data-qf="backlog">🎯 À faire</button>
+      <button class="chip" data-qf="unplayed">Jamais joués</button>
+      <button class="chip" data-qf="played">Déjà joués</button>
+      <button class="chip" data-qf="long">+10 h</button>
+      <button class="chip" data-qf="missing">⚠ Manquants</button>
+    </div>
+    <div class="subRight">
+      <select id="statusFilter" aria-label="Filtrer par avancement">
+        <option value="">Tous les statuts</option>
+        <option value="backlog">À faire</option>
+        <option value="playing">En cours</option>
+        <option value="done">Terminé</option>
+        <option value="100">100 %</option>
+        <option value="dropped">Abandonné</option>
+      </select>
+      <select id="tagFilter" aria-label="Filtrer par catégorie">
+        <option value="">Toutes les catégories</option>
+      </select>
+      <select id="colFilter" aria-label="Filtrer par collection">
+        <option value="">Toutes les collections</option>
+      </select>
+      <span class="totPlay" id="totPlay"></span>
+    </div>
+  </section>
+
+  <section id="continueWrap" class="continueWrap"></section>
+  <section id="heroWrap" class="heroWrap"></section>
+
+  <main id="grid"></main>
+
+  <section class="bpOverlay" id="bpOverlay" aria-hidden="true">
+    <div class="bpBg" id="bpBg"></div>
+    <div class="bpShade"></div>
+
+    <div class="bpBoot" id="bpBoot" aria-hidden="true">
+      <div class="bpBootPulse"></div>
+      <div class="bpBootLogo">H</div>
+      <div class="bpBootTitle">HANGAR <em>CONSOLE</em></div>
+      <div class="bpBootSub">INITIALISATION DU MODE GRAND ÉCRAN</div>
+      <div class="bpBootBeam"><i></i></div>
+    </div>
+
+    <header class="bpTop">
+      <div class="bpBrand">
+        <span class="logo">H</span>
+        <strong>HANGAR <em>CONSOLE</em></strong>
+      </div>
+      <nav class="bpTabs" id="bpTabs"></nav>
+      <div class="bpStatus">
+        <button class="b s bpSoundBtn" id="bpSoundToggle" type="button" title="Activer/Couper les sons du Mode Console">🔊 Sons ON</button>
+        <span class="bpPad" id="bpPad">🎮 Clavier / Manette</span>
+        <span class="bpClock" id="bpClock">00:00</span>
+        <button class="b s" id="bpExit" type="button">Quitter (Échap)</button>
+      </div>
+    </header>
+
+    <div class="bpMain">
+      <div class="bpDetails" id="bpDetails"></div>
+      <div class="bpCarouselWrap">
+        <button class="bpNav prev" id="bpPrev" type="button" aria-label="Précédent">‹</button>
+        <div class="bpCarousel" id="bpCarousel"></div>
+        <button class="bpNav next" id="bpNext" type="button" aria-label="Suivant">›</button>
+      </div>
+    </div>
+
+    <footer class="bpFooter">
+      <span><kbd>◀</kbd><kbd>▶</kbd> Naviguer</span>
+      <span><kbd>▲</kbd><kbd>▼</kbd> Action</span>
+      <span><kbd>LB</kbd><kbd>RB</kbd> Catégorie</span>
+      <span><kbd>A</kbd> / <kbd>Entrée</kbd> Valider</span>
+      <span><kbd>X</kbd> Dernier jeu</span>
+      <span><kbd>Y</kbd> / <kbd>F</kbd> Favori</span>
+      <span><kbd>Xbox</kbd> / <kbd>B</kbd> / <kbd>Échap</kbd> Quitter</span>
+    </footer>
+  </section>
+
+  <aside class="drawer" id="dr">
+    <div class="drHead">
+      <h2>Paramètres & Visuel</h2>
+      <button class="b s" id="cl">✕</button>
+    </div>
+
+    <div class="drSection">
+      <h3>Apparence & Thème</h3>
+      <label class="fld">Couleur d'accent
+        <div class="sw" id="sw"></div>
+      </label>
+      <label class="fld">Thème d'ambiance
+        <select id="theme">
+          <option value="nebula">Nébuleuse (Défaut)</option>
+          <option value="midnight">Minuit profond</option>
+          <option value="aurora">Aurore boréale</option>
+          <option value="obsidian">Obsidienne épurée</option>
+        </select>
+      </label>
+      <label class="fld">Format des jaquettes
+        <select id="ratio">
+          <option value="portrait">Portrait (2:3)</option>
+          <option value="square">Carré (1:1)</option>
+          <option value="wide">Paysage (16:9)</option>
+        </select>
+      </label>
+      <label class="fld">Taille des jaquettes (<span id="szVal">175</span> px)
+        <input type="range" id="sz" min="130" max="270" value="175">
+      </label>
+      <label class="fld">Espacement de grille (<span id="gapVal">18</span> px)
+        <input type="range" id="gap" min="10" max="32" value="18">
+      </label>
+    </div>
+
+    <div class="drSection">
+      <h3>Affichage & Tri</h3>
+      <label class="fld">Trier par
+        <select id="so">
+          <option value="name">Nom (A → Z)</option>
+          <option value="last">Dernier joué</option>
+          <option value="play">Temps de jeu</option>
+          <option value="rating">Note personnelle</option>
+          <option value="fav">Favoris en premier</option>
+          <option value="store">Lanceur</option>
+        </select>
+      </label>
+      <label class="ck"><input type="checkbox" id="showContinue" checked> Afficher la rangée « À continuer »</label>
+      <label class="ck"><input type="checkbox" id="showHero" checked> Afficher la bannière « À la une »</label>
+      <label class="ck"><input type="checkbox" id="compact" > Mode compact (cartes épurées)</label>
+      <label class="ck"><input type="checkbox" id="an" checked> Animations, halos & inclinaison 3D</label>
+      <label class="ck"><input type="checkbox" id="glass" checked> Effet verre translucide (Glassmorphism)</label>
+      <label class="ck"><input type="checkbox" id="bpSound" checked> Sons et musique d'ambiance en Mode Console</label>
+      <label class="ck"><input type="checkbox" id="sp" checked> Badge de temps de jeu sur la jaquette</label>
+      <label class="ck"><input type="checkbox" id="sl" checked> Badge « Jeu lancé » sur la jaquette</label>
+      <label class="ck"><input type="checkbox" id="showRating" checked> Afficher les étoiles de note</label>
+      <label class="ck"><input type="checkbox" id="onlyLocal"> Uniquement les jeux installés localement</label>
+    </div>
+
+    <div class="drSection">
+      <h3>Collections personnalisées</h3>
+      <div class="rowInput">
+        <input id="newColName" type="text" placeholder="Nouvelle collection (ex. Manette, Coop)…">
+        <button class="b s" id="addColBtn" type="button">+ Créer</button>
+      </div>
+      <div id="colList" class="colList"></div>
+    </div>
+
+    <div class="drSection">
+      <h3>Comportement au lancement</h3>
+      <label class="ck"><input type="checkbox" id="mn"> Réduire Hangar au lancement d'un jeu</label>
+      <label class="ck"><input type="checkbox" id="rsExit"> Restaurer Hangar à la fermeture du jeu</label>
+      <label class="ck"><input type="checkbox" id="cfStop"> Demander confirmation avant d'arrêter un jeu</label>
+      <label class="ck"><input type="checkbox" id="noov"> Lancement rapide (sans animation plein écran)</label>
+    </div>
+
+    <div class="drSection">
+      <h3>Lanceurs visibles</h3>
+      <div id="hs"></div>
+    </div>
+
+    <div class="drSection">
+      <h3>Bibliothèque & Sauvegarde</h3>
+      <div class="btnCol">
+        <button class="b s" id="uh">↺ Réafficher tous les jeux masqués</button>
+        <button class="b s" id="exp">⬇ Exporter la sauvegarde (JSON)</button>
+        <button class="b s" id="imp">⬆ Importer une sauvegarde (JSON)</button>
+        <button class="b s" id="autoBackupNow">💾 Créer une sauvegarde auto maintenant</button>
+      </div>
+    </div>
+  </aside>
+
+  <aside class="drawer" id="infoDr">
+    <div class="drHead">
+      <h2 id="infTitle">Détails du jeu</h2>
+      <button class="b s" id="infClose">✕</button>
+    </div>
+    <div id="infBody" class="infBody"></div>
+    <div id="infActions" class="infActions"></div>
+
+    <div class="drSection">
+      <h3>Personnalisation & Suivi</h3>
+      <label class="fld">Nom affiché
+        <input id="edName" type="text" placeholder="Nom du jeu">
+      </label>
+      <label class="fld">Statut d'avancement
+        <select id="edStatus">
+          <option value="">Aucun statut</option>
+          <option value="backlog">🎯 À faire (Backlog)</option>
+          <option value="playing">🕹 En cours</option>
+          <option value="done">✅ Terminé</option>
+          <option value="100">🏆 Terminé à 100 %</option>
+          <option value="dropped">⏸ Abandonné</option>
+        </select>
+      </label>
+      <label class="ck"><input type="checkbox" id="edGamepad"> Compatible / optimisé manette</label>
+      <label class="fld">Collections
+        <div id="edCols" class="colChecks"></div>
+      </label>
+      <label class="fld">Note personnelle (0 à 5)
+        <div class="ratingPicker" id="edRating">
+          <button type="button" data-rate="0">0</button>
+          <button type="button" data-rate="1">1★</button>
+          <button type="button" data-rate="2">2★</button>
+          <button type="button" data-rate="3">3★</button>
+          <button type="button" data-rate="4">4★</button>
+          <button type="button" data-rate="5">5★</button>
+        </div>
+      </label>
+      <label class="fld">Jaquette (URL, glisser-déposer ou fichier image)
+        <div class="rowInput">
+          <input id="edCover" type="text" placeholder="https://…">
+          <button class="b s" id="edPick" type="button">Image…</button>
+        </div>
+      </label>
+      <label class="fld">Catégories / Tags (séparés par des virgules)
+        <input id="edTags" type="text" placeholder="RPG, Solo, Coop…">
+      </label>
+      <label class="fld">Arguments de lancement
+        <input id="edArgs" type="text" placeholder="-windowed -novid">
+      </label>
+      <label class="fld">Temps de jeu (en heures)
+        <input id="edHours" type="number" step="0.1" min="0">
+      </label>
+      <label class="fld">Note personnelle
+        <textarea id="edNote" rows="2" placeholder="Commentaire, réglages, mods…"></textarea>
+      </label>
+      <div class="rowInput">
+        <button class="b" id="edSave" type="button">Enregistrer</button>
+        <button class="b s" id="edReset" type="button">Réinitialiser</button>
+      </div>
+    </div>
+  </aside>
+
+  <aside class="drawer" id="statsDr">
+    <div class="drHead">
+      <h2>Statistiques</h2>
+      <button class="b s" id="statsClose">✕</button>
+    </div>
+    <div class="drSection">
+      <h3>Vue d'ensemble</h3>
+      <div id="statsSummary"></div>
+    </div>
+    <div class="drSection">
+      <h3>Répartition par lanceur</h3>
+      <div id="statsStores"></div>
+    </div>
+    <div class="drSection">
+      <h3>Top 5 des jeux les plus joués</h3>
+      <div id="statsTop"></div>
+    </div>
+  </aside>
+
+  <div class="ov" id="ov">
+    <div class="ovCard">
+      <div class="ovc" id="ovc"></div>
+      <div class="ovMeta">
+        <span class="ovLabel">LANCEMENT EN COURS</span>
+        <h2 id="ovn"></h2>
+        <div class="ovp" id="ovp"><i></i></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="t"></div>
+  <script src="./renderer.js"></script>
+</body>
+</html>
