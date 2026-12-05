@@ -7,6 +7,8 @@ const STATUS_LABELS = {
   '100': '🏆 100 %',
   dropped: '⏸ Abandonné'
 };
+const SOCIAL_HOST = 'hangar-social-server.onrender.com';
+const SOCIAL_URL = `https://${SOCIAL_HOST}`;
 
 let games = [];
 let collections = [];
@@ -25,6 +27,17 @@ let bigPicture = false;
 let bpIndex = 0;
 let bpFocusAction = 0;
 let bpBootTimer = null;
+let padConnected = false;
+let padTimer = null;
+let lastPadAction = 0;
+let lastGuideToggle = 0;
+let hoveredCard = null;
+
+let socialToken = localStorage.getItem('hangar_social_token') || '';
+let socialProfile = null;
+let activeChatFriend = '';
+let chatHistory = [];
+let socialWs = null;
 
 let S = {
   accent: ACC[0],
@@ -134,7 +147,13 @@ function syncSoundButton() {
 }
 
 const esc = s =>
-  String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  String(s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
 
 const hue = s => Math.abs([...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7)) % 360;
 const bgOf = n => {
@@ -169,6 +188,7 @@ const saveS = () => api.saveSettings({ ...S, collections });
 function closeAllDrawers() {
   $('#dr').classList.remove('on');
   $('#statsDr').classList.remove('on');
+  $('#socialDr').classList.remove('on');
   closeInfo();
 }
 
@@ -453,6 +473,137 @@ async function scan() {
   if (inspectedId) openInfo(inspectedId, true);
 }
 
+async function socialApi(route, method = 'GET', body = null) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (socialToken) headers.Authorization = `Bearer ${socialToken}`;
+  const res = await fetch(`${SOCIAL_URL}${route}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Erreur réseau');
+  return data;
+}
+
+async function syncPresence() {
+  if (!socialToken) return;
+  const activeNames = [...runningIds]
+    .map(id => games.find(g => g.id === id)?.name)
+    .filter(Boolean);
+  try {
+    await socialApi('/api/presence', 'POST', { playing: activeNames.join(', ') });
+  } catch {}
+}
+
+function renderChatMessages() {
+  const box = $('#chatMessages');
+  if (!box) return;
+  box.innerHTML = chatHistory.length
+    ? chatHistory
+        .map(
+          m => `<div class="chatMsg ${m.from === socialProfile?.username ? 'mine' : ''}">
+            <small><b>${esc(m.from)}</b> · ${new Date(m.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</small>
+            <div>${esc(m.text)}</div>
+          </div>`
+        )
+        .join('')
+    : '<small style="color:var(--muted)">Aucun message. Commencez la discussion !</small>';
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderSocialDrawer() {
+  const logged = !!socialProfile;
+  $('#authBox').style.display = logged ? 'none' : 'flex';
+  $('#socialLogged').style.display = logged ? 'block' : 'none';
+  if (!logged) return;
+
+  $('#mePseudo').textContent = socialProfile.username;
+
+  $('#incomingBox').innerHTML = (socialProfile.incoming || []).length
+    ? socialProfile.incoming
+        .map(
+          u => `<div class="friendRow">
+            <span>Demande de <b>${esc(u)}</b></span>
+            <div class="rowInput">
+              <button type="button" class="b" data-acc="${esc(u)}" style="padding:4px 8px;font-size:11px">✓</button>
+              <button type="button" class="b s" data-ref="${esc(u)}" style="padding:4px 8px;font-size:11px">✕</button>
+            </div>
+          </div>`
+        )
+        .join('')
+    : '';
+
+  const friends = socialProfile.friends || [];
+  $('#friendsList').innerHTML = friends.length
+    ? friends
+        .map(f => {
+          const statusTxt = f.online
+            ? f.playing ? `🎮 Joue à ${f.playing}` : '🟢 En ligne'
+            : '⚫ Hors ligne';
+          return `<div class="friendRow">
+            <div>
+              <b>${esc(f.username)}</b>
+              <small style="display:block;color:var(--muted)">${esc(statusTxt)}</small>
+            </div>
+            <div class="rowInput">
+              <button type="button" class="b s" data-chat="${esc(f.username)}" style="padding:4px 8px;font-size:11px">💬 Chat</button>
+              <button type="button" class="b s" data-rmfriend="${esc(f.username)}" style="padding:4px 8px;font-size:11px">✕</button>
+            </div>
+          </div>`;
+        })
+        .join('')
+    : '<small style="color:var(--muted)">Aucun ami pour le moment.</small>';
+}
+
+async function refreshSocialProfile() {
+  if (!socialToken) {
+    socialProfile = null;
+    renderSocialDrawer();
+    return;
+  }
+  try {
+    const data = await socialApi('/api/me');
+    socialProfile = data.profile;
+    renderSocialDrawer();
+  } catch {
+    socialToken = '';
+    socialProfile = null;
+    localStorage.removeItem('hangar_social_token');
+    renderSocialDrawer();
+  }
+}
+
+function connectSocialWs() {
+  if (socialWs) { socialWs.close(); socialWs = null; }
+  if (!socialToken) return;
+  socialWs = new WebSocket(`wss://${SOCIAL_HOST}?token=${encodeURIComponent(socialToken)}`);
+  socialWs.onmessage = async ev => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'friends_updated') {
+        await refreshSocialProfile();
+      } else if (msg.type === 'chat_message') {
+        if (activeChatFriend && msg.peer.toLowerCase() === activeChatFriend.toLowerCase()) {
+          chatHistory.push(msg.message);
+          renderChatMessages();
+        } else if (msg.message.from !== socialProfile?.username) {
+          toast(`💬 ${msg.message.from} : ${msg.message.text}`);
+        }
+      }
+    } catch {}
+  };
+}
+
+async function openChatWith(friendName) {
+  activeChatFriend = friendName;
+  $('#chatPanel').style.display = 'flex';
+  $('#chatTitle').textContent = `Chat avec ${friendName}`;
+  const data = await socialApi(`/api/chat/${encodeURIComponent(friendName)}`);
+  chatHistory = data.messages || [];
+  renderChatMessages();
+}
+
 async function play(g) {
   if (!g || busy) return;
   if (g.missing) {
@@ -463,6 +614,7 @@ async function play(g) {
   closeAllDrawers();
   runningIds.add(g.id);
   render();
+  syncPresence();
   if (bigPicture) bpAudio.launch();
 
   if (!S.fastLaunch) {
@@ -484,6 +636,7 @@ async function play(g) {
   if (target) target.last = Date.now();
   runningIds.add(g.id);
   render();
+  syncPresence();
   toast('Jeu lancé : ' + g.name);
 }
 
@@ -498,6 +651,7 @@ async function stopGame(g) {
   if (bigPicture) bpAudio.stop();
   runningIds.delete(target.id);
   render();
+  syncPresence();
   if (inspectedId === target.id) openInfo(target.id, true);
 
   await api.stopGame(target);
@@ -517,6 +671,7 @@ function openInfo(id, silent = false) {
   inspectedId = id;
   $('#dr').classList.remove('on');
   $('#statsDr').classList.remove('on');
+  $('#socialDr').classList.remove('on');
   $('#infTitle').textContent = g.name;
 
   const isRunning = runningIds.has(g.id);
@@ -676,12 +831,12 @@ function openStats() {
 }
 
 function updateBpClock() {
+  if (document.hidden || !bigPicture) return;
   const el = $('#bpClock');
   if (!el) return;
   el.textContent = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 }
-setInterval(updateBpClock, 10000);
-updateBpClock();
+setInterval(updateBpClock, 15000);
 
 function triggerBootAnimation() {
   const boot = $('#bpBoot');
@@ -796,6 +951,7 @@ function openBigPicture() {
   bigPicture = true;
   bpIndex = 0;
   bpFocusAction = 0;
+  $('#bpClock').textContent = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   $('#bpOverlay').classList.add('on');
   $('#bpOverlay').setAttribute('aria-hidden', 'false');
   if (api.setFullscreen) api.setFullscreen(true);
@@ -818,6 +974,7 @@ api.onGameState(({ id, running, runningIds: ids }) => {
   if (Array.isArray(ids)) runningIds = new Set(ids);
   else if (id) running ? runningIds.add(id) : runningIds.delete(id);
   render();
+  syncPresence();
 });
 
 api.onPlayUpdated(({ id, added, total }) => {
@@ -826,6 +983,7 @@ api.onPlayUpdated(({ id, added, total }) => {
   if (g) {
     g.play = total;
     render();
+    syncPresence();
     toast(`Session terminée : +${dur(added) || `${added} s`} sur ${g.name}`);
   }
 });
@@ -913,7 +1071,6 @@ $('#continueWrap').addEventListener('click', e => {
   if (g) (runningIds.has(g.id) ? stopGame(g) : play(g));
 });
 
-let hoveredCard = null;
 $('#grid').addEventListener('pointermove', e => {
   if (!S.anim || S.view === 'list') return;
   const card = e.target.closest('.card');
@@ -1021,6 +1178,100 @@ $('#addDir').onclick = async () => {
 };
 
 $('#statsBtn').onclick = openStats;
+
+$('#friendsBtn').onclick = async () => {
+  closeAllDrawers();
+  $('#socialDr').classList.add('on');
+  await refreshSocialProfile();
+};
+$('#socialClose').onclick = () => $('#socialDr').classList.remove('on');
+
+async function submitAuth(endpoint) {
+  $('#authErr').textContent = '';
+  try {
+    const data = await socialApi(endpoint, 'POST', {
+      username: $('#authUser').value.trim(),
+      password: $('#authPass').value
+    });
+    socialToken = data.token;
+    localStorage.setItem('hangar_social_token', socialToken);
+    socialProfile = data.profile;
+    $('#authPass').value = '';
+    connectSocialWs();
+    await syncPresence();
+    renderSocialDrawer();
+    toast(`Connecté en tant que ${socialProfile.username}`);
+  } catch (err) {
+    $('#authErr').textContent = err.message;
+  }
+}
+
+$('#loginBtn').onclick = () => submitAuth('/api/login');
+$('#registerBtn').onclick = () => submitAuth('/api/register');
+
+$('#logoutBtn').onclick = () => {
+  socialToken = '';
+  socialProfile = null;
+  activeChatFriend = '';
+  $('#chatPanel').style.display = 'none';
+  localStorage.removeItem('hangar_social_token');
+  if (socialWs) socialWs.close();
+  renderSocialDrawer();
+};
+
+$('#sendFriendReq').onclick = async () => {
+  const pseudo = $('#addFriendInput').value.trim();
+  if (!pseudo) return;
+  try {
+    const data = await socialApi('/api/friends/request', 'POST', { username: pseudo });
+    socialProfile = data.profile;
+    $('#addFriendInput').value = '';
+    renderSocialDrawer();
+    toast(`Demande envoyée à ${pseudo}`);
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+$('#incomingBox').addEventListener('click', async e => {
+  const acc = e.target.closest('[data-acc]');
+  const ref = e.target.closest('[data-ref]');
+  const target = acc?.dataset.acc || ref?.dataset.ref;
+  if (!target) return;
+  const data = await socialApi('/api/friends/respond', 'POST', { username: target, accept: !!acc });
+  socialProfile = data.profile;
+  renderSocialDrawer();
+});
+
+$('#friendsList').addEventListener('click', async e => {
+  const chatBtn = e.target.closest('[data-chat]');
+  const rmBtn = e.target.closest('[data-rmfriend]');
+  if (chatBtn) return openChatWith(chatBtn.dataset.chat);
+  if (rmBtn) {
+    const data = await socialApi('/api/friends/remove', 'POST', { username: rmBtn.dataset.rmfriend });
+    socialProfile = data.profile;
+    if (activeChatFriend.toLowerCase() === rmBtn.dataset.rmfriend.toLowerCase()) {
+      activeChatFriend = '';
+      $('#chatPanel').style.display = 'none';
+    }
+    renderSocialDrawer();
+  }
+});
+
+async function sendChatMessage() {
+  const text = ($('#chatInput').value || '').trim();
+  if (!text || !activeChatFriend) return;
+  $('#chatInput').value = '';
+  try {
+    await socialApi(`/api/chat/${encodeURIComponent(activeChatFriend)}`, 'POST', { text });
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+$('#chatSend').onclick = sendChatMessage;
+$('#chatInput').onkeydown = e => { if (e.key === 'Enter') sendChatMessage(); };
+
 $('#vw').onclick = () => { S.view = S.view === 'grid' ? 'list' : 'grid'; saveS(); applySettings(); render(); };
 
 async function rollRandom() {
@@ -1205,87 +1456,117 @@ document.addEventListener('keydown', e => {
   }
 });
 
-let lastPadAction = 0;
-let lastGuideToggle = 0;
-
 window.addEventListener('gamepadconnected', e => {
+  padConnected = true;
   $('#bpPad').textContent = `🎮 ${e.gamepad.id.slice(0, 22)}`;
   $('#bpPad').classList.add('connected');
   toast('Manette détectée');
+  startPadLoop();
 });
+
 window.addEventListener('gamepaddisconnected', () => {
-  $('#bpPad').textContent = '🎮 Clavier / Manette';
-  $('#bpPad').classList.remove('connected');
+  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  padConnected = pads.length > 0;
+  if (!padConnected) {
+    $('#bpPad').textContent = '🎮 Clavier / Manette';
+    $('#bpPad').classList.remove('connected');
+    stopPadLoop();
+  }
+});
+
+function startPadLoop() {
+  if (padTimer) return;
+  padTimer = setInterval(pollGamepad, 120);
+}
+
+function stopPadLoop() {
+  if (!padTimer) return;
+  clearInterval(padTimer);
+  padTimer = null;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopPadLoop();
+  else if (padConnected) startPadLoop();
 });
 
 function pollGamepad() {
+  if (document.hidden) return;
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   const pad = [...pads].find(Boolean);
+  if (!pad) return;
   const now = Date.now();
 
-  if (pad) {
-    const xboxGuideBtn = !!pad.buttons?.[16]?.pressed;
+  const xboxGuideBtn = !!pad.buttons?.[16]?.pressed;
 
-    if (xboxGuideBtn && now - lastGuideToggle > 550) {
-      lastGuideToggle = now;
+  if (xboxGuideBtn && now - lastGuideToggle > 550) {
+    lastGuideToggle = now;
+    lastPadAction = now;
+    if (bigPicture) closeBigPicture();
+    else openBigPicture();
+  } else if (now - lastPadAction > 190) {
+    const axX = pad.axes?.[0] || 0;
+    const axY = pad.axes?.[1] || 0;
+    const left = pad.buttons?.[14]?.pressed || axX < -0.55;
+    const right = pad.buttons?.[15]?.pressed || axX > 0.55;
+    const up = pad.buttons?.[12]?.pressed || axY < -0.55;
+    const down = pad.buttons?.[13]?.pressed || axY > 0.55;
+    const btnA = pad.buttons?.[0]?.pressed;
+    const btnB = pad.buttons?.[1]?.pressed;
+    const btnX = pad.buttons?.[2]?.pressed;
+    const btnY = pad.buttons?.[3]?.pressed;
+    const lb = pad.buttons?.[4]?.pressed;
+    const rb = pad.buttons?.[5]?.pressed;
+
+    if (!bigPicture && btnA && pad.buttons?.[9]?.pressed) {
       lastPadAction = now;
-      if (bigPicture) closeBigPicture();
-      else openBigPicture();
-    } else if (now - lastPadAction > 190) {
-      const axX = pad.axes?.[0] || 0;
-      const axY = pad.axes?.[1] || 0;
-      const left = pad.buttons?.[14]?.pressed || axX < -0.55;
-      const right = pad.buttons?.[15]?.pressed || axX > 0.55;
-      const up = pad.buttons?.[12]?.pressed || axY < -0.55;
-      const down = pad.buttons?.[13]?.pressed || axY > 0.55;
-      const btnA = pad.buttons?.[0]?.pressed;
-      const btnB = pad.buttons?.[1]?.pressed;
-      const btnX = pad.buttons?.[2]?.pressed;
-      const btnY = pad.buttons?.[3]?.pressed;
-      const lb = pad.buttons?.[4]?.pressed;
-      const rb = pad.buttons?.[5]?.pressed;
-
-      if (!bigPicture && btnA && pad.buttons?.[9]?.pressed) {
+      openBigPicture();
+    } else if (bigPicture) {
+      const current = getFilteredGames()[bpIndex];
+      if (left) { lastPadAction = now; bpAudio.move(); bpIndex--; renderBigPicture(); }
+      else if (right) { lastPadAction = now; bpAudio.move(); bpIndex++; renderBigPicture(); }
+      else if (down) { lastPadAction = now; bpAudio.move(); bpFocusAction = (bpFocusAction + 1) % 3; renderBigPicture(); }
+      else if (up) { lastPadAction = now; bpAudio.move(); bpFocusAction = (bpFocusAction + 2) % 3; renderBigPicture(); }
+      else if (lb || rb) {
         lastPadAction = now;
-        openBigPicture();
-      } else if (bigPicture) {
-        const current = getFilteredGames()[bpIndex];
-        if (left) { lastPadAction = now; bpAudio.move(); bpIndex--; renderBigPicture(); }
-        else if (right) { lastPadAction = now; bpAudio.move(); bpIndex++; renderBigPicture(); }
-        else if (down) { lastPadAction = now; bpAudio.move(); bpFocusAction = (bpFocusAction + 1) % 3; renderBigPicture(); }
-        else if (up) { lastPadAction = now; bpAudio.move(); bpFocusAction = (bpFocusAction + 2) % 3; renderBigPicture(); }
-        else if (lb || rb) {
-          lastPadAction = now;
-          bpAudio.tab();
-          const stores = [...new Set(games.map(g => g.store))].filter(s => !S.hiddenStores.includes(s));
-          const tabs = ['Tous', 'Favoris', 'Récents', ...(collections.length ? ['Collections'] : []), ...stores];
-          const nextIdx = (tabs.indexOf(tab) + (rb ? 1 : -1) + tabs.length) % tabs.length;
-          tab = tabs[nextIdx];
-          bpIndex = 0;
-          render();
-          renderBigPicture();
-        } else if (btnA) {
-          lastPadAction = now;
-          executeBpFocusedAction(current);
-        } else if (btnX) {
-          lastPadAction = now;
-          const lastGame = [...games].filter(g => g.last).sort((a, b) => b.last - a.last)[0];
-          if (lastGame) play(lastGame);
-        } else if (btnY) {
-          lastPadAction = now;
-          if (current) {
-            bpAudio.fav(!current.fav);
-            api.fav(current.id).then(scan).then(renderBigPicture);
-          }
-        } else if (btnB) {
-          lastPadAction = now;
-          closeBigPicture();
+        bpAudio.tab();
+        const stores = [...new Set(games.map(g => g.store))].filter(s => !S.hiddenStores.includes(s));
+        const tabs = ['Tous', 'Favoris', 'Récents', ...(collections.length ? ['Collections'] : []), ...stores];
+        const nextIdx = (tabs.indexOf(tab) + (rb ? 1 : -1) + tabs.length) % tabs.length;
+        tab = tabs[nextIdx];
+        bpIndex = 0;
+        render();
+        renderBigPicture();
+      } else if (btnA) {
+        lastPadAction = now;
+        executeBpFocusedAction(current);
+      } else if (btnX) {
+        lastPadAction = now;
+        const lastGame = [...games].filter(g => g.last).sort((a, b) => b.last - a.last)[0];
+        if (lastGame) play(lastGame);
+      } else if (btnY) {
+        lastPadAction = now;
+        if (current) {
+          bpAudio.fav(!current.fav);
+          api.fav(current.id).then(scan).then(renderBigPicture);
         }
+      } else if (btnB) {
+        lastPadAction = now;
+        closeBigPicture();
       }
     }
   }
-  requestAnimationFrame(pollGamepad);
 }
-requestAnimationFrame(pollGamepad);
+
+const initialPads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+if (initialPads.length) {
+  padConnected = true;
+  startPadLoop();
+}
+
+if (socialToken) {
+  connectSocialWs();
+  refreshSocialProfile().then(syncPresence);
+}
 
 scan();
