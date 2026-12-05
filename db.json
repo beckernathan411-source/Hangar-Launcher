@@ -1,0 +1,14 @@
+{
+  "users": {
+    "ellie_williams": {
+      "username": "Ellie_Williams",
+      "salt": "0f1fdb9afabf1b5cb023c486a1c2dd28",
+      "hash": "47a8156512668fc6998f3c585b057cb8c6d3356236965a532734d1bfa308b2182bb766bb2620be629bb2fbdde0cab33ff20ad14b96f9af031ad44812cc291d8f",
+      "friends": [],
+      "incoming": [],
+      "outgoing": [],
+      "playing": ""
+    }
+  },
+  "messages": {}
+}
