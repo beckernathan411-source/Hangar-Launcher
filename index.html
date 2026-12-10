@@ -10,7 +10,10 @@
     <span class="orb o1"></span>
     <span class="orb o2"></span>
     <span class="orb o3"></span>
+    <div class="gridOverlay"></div>
   </div>
+
+  <canvas id="fxCanvas" aria-hidden="true"></canvas>
 
   <header class="topbar">
     <div class="brand">
@@ -23,21 +26,47 @@
 
     <div class="searchWrap">
       <span class="searchIcon">⌕</span>
-      <input id="q" type="search" placeholder="Rechercher un jeu, une catégorie, une collection, une note… ( / )">
+      <input id="q" type="search" placeholder="Rechercher un jeu, une catégorie, une note… ( / )">
+      <button class="kbdHint" id="cmdBtn" type="button" title="Palette de commandes (Ctrl+K)">Ctrl+K</button>
     </div>
 
     <div class="actions">
       <button class="b" id="lastBtn" title="Relancer le dernier jeu joué">▶ Reprendre</button>
-      <button class="b s" id="bigBtn" title="Ouvrir le Mode Console (B ou bouton Xbox)">🎮 Mode Console</button>
+      <button class="b s" id="bigBtn" title="Ouvrir le Mode Console (B ou bouton Xbox)">🎮 Console</button>
       <button class="b s" id="rnd" title="Choisir un jeu au hasard (R)">🎲 Hasard</button>
+      <button class="b s" id="selectModeBtn" title="Sélectionner plusieurs jeux">☑ Sélection</button>
       <button class="b s" id="add" title="Ajouter un exécutable">+ Jeu</button>
       <button class="b s" id="addDir" title="Importer un dossier de jeux">📁 Dossier</button>
-      <button class="b s" id="statsBtn" title="Statistiques de la bibliothèque">📊 Stats</button>
+      <button class="b s" id="friendsBtn" title="Compte, Amis & Chat">
+        👥 Amis <span class="navBadge" id="unreadBadge" style="display:none">0</span>
+      </button>
+      <button class="b s" id="statsBtn" title="Statistiques & Succès">🏆 Profil</button>
       <button class="b s" id="vw" title="Changer d'affichage">Liste</button>
       <button class="b s" id="rs" title="Actualiser la bibliothèque (F5)">↻</button>
       <button class="b s" id="cfg" title="Paramètres & Apparence">⚙</button>
     </div>
   </header>
+
+  <div class="bulkBar" id="bulkBar" style="display:none">
+    <span id="bulkCount">0 jeu sélectionné</span>
+    <div class="bulkActions">
+      <select id="bulkStatus">
+        <option value="">Changer le statut…</option>
+        <option value="backlog">🎯 À faire</option>
+        <option value="playing">🕹 En cours</option>
+        <option value="done">✅ Terminé</option>
+        <option value="100">🏆 100 %</option>
+        <option value="dropped">⏸ Abandonné</option>
+      </select>
+      <select id="bulkCol">
+        <option value="">Ajouter à une collection…</option>
+      </select>
+      <button class="b s" id="bulkFav" type="button">★ Favori</button>
+      <button class="b s" id="bulkHide" type="button">⊘ Masquer</button>
+      <button class="b s" id="bulkSelectAll" type="button">Tout cocher</button>
+      <button class="b danger" id="bulkCancel" type="button">✕ Fermer</button>
+    </div>
+  </div>
 
   <nav class="tabs" id="tabs"></nav>
 
@@ -77,6 +106,19 @@
 
   <main id="grid"></main>
 
+  <!-- Palette de commandes Ctrl+K -->
+  <div class="cmdOverlay" id="cmdOverlay" aria-hidden="true">
+    <div class="cmdModal">
+      <div class="cmdTop">
+        <span>⌘</span>
+        <input id="cmdInput" type="text" placeholder="Taper le nom d'un jeu ou une commande (Console, Hasard, Thème…)…">
+        <kbd>Échap</kbd>
+      </div>
+      <div class="cmdResults" id="cmdResults"></div>
+    </div>
+  </div>
+
+  <!-- Mode Console -->
   <section class="bpOverlay" id="bpOverlay" aria-hidden="true">
     <div class="bpBg" id="bpBg"></div>
     <div class="bpShade"></div>
@@ -123,6 +165,7 @@
     </footer>
   </section>
 
+  <!-- Tiroir Paramètres -->
   <aside class="drawer" id="dr">
     <div class="drHead">
       <h2>Paramètres & Visuel</h2>
@@ -139,6 +182,8 @@
           <option value="nebula">Nébuleuse (Défaut)</option>
           <option value="midnight">Minuit profond</option>
           <option value="aurora">Aurore boréale</option>
+          <option value="cyber">Cyberpunk Néon</option>
+          <option value="emerald">Émeraude sombre</option>
           <option value="obsidian">Obsidienne épurée</option>
         </select>
       </label>
@@ -155,10 +200,13 @@
       <label class="fld">Espacement de grille (<span id="gapVal">18</span> px)
         <input type="range" id="gap" min="10" max="32" value="18">
       </label>
+      <label class="fld">Arrondi des cartes (<span id="radVal">15</span> px)
+        <input type="range" id="rad" min="4" max="28" value="15">
+      </label>
     </div>
 
     <div class="drSection">
-      <h3>Affichage & Tri</h3>
+      <h3>Affichage, Effets & Tri</h3>
       <label class="fld">Trier par
         <select id="so">
           <option value="name">Nom (A → Z)</option>
@@ -171,8 +219,11 @@
       </label>
       <label class="ck"><input type="checkbox" id="showContinue" checked> Afficher la rangée « À continuer »</label>
       <label class="ck"><input type="checkbox" id="showHero" checked> Afficher la bannière « À la une »</label>
-      <label class="ck"><input type="checkbox" id="compact" > Mode compact (cartes épurées)</label>
+      <label class="ck"><input type="checkbox" id="showProgress" checked> Afficher le taux de complétion en haut</label>
+      <label class="ck"><input type="checkbox" id="compact"> Mode compact (cartes épurées)</label>
       <label class="ck"><input type="checkbox" id="an" checked> Animations, halos & inclinaison 3D</label>
+      <label class="ck"><input type="checkbox" id="holo" checked> Reflet holographique sur les jaquettes</label>
+      <label class="ck"><input type="checkbox" id="gridFx"> Grille lumineuse d'arrière-plan</label>
       <label class="ck"><input type="checkbox" id="glass" checked> Effet verre translucide (Glassmorphism)</label>
       <label class="ck"><input type="checkbox" id="bpSound" checked> Sons et musique d'ambiance en Mode Console</label>
       <label class="ck"><input type="checkbox" id="sp" checked> Badge de temps de jeu sur la jaquette</label>
@@ -191,7 +242,15 @@
     </div>
 
     <div class="drSection">
-      <h3>Comportement au lancement</h3>
+      <h3>Comportement & Bien-être</h3>
+      <label class="fld">Rappel de pause en session
+        <select id="breakReminder">
+          <option value="0">Désactivé</option>
+          <option value="60">Toutes les 1 heure</option>
+          <option value="120">Toutes les 2 heures</option>
+          <option value="180">Toutes les 3 heures</option>
+        </select>
+      </label>
       <label class="ck"><input type="checkbox" id="mn"> Réduire Hangar au lancement d'un jeu</label>
       <label class="ck"><input type="checkbox" id="rsExit"> Restaurer Hangar à la fermeture du jeu</label>
       <label class="ck"><input type="checkbox" id="cfStop"> Demander confirmation avant d'arrêter un jeu</label>
@@ -214,6 +273,7 @@
     </div>
   </aside>
 
+  <!-- Tiroir Détails du jeu -->
   <aside class="drawer" id="infoDr">
     <div class="drHead">
       <h2 id="infTitle">Détails du jeu</h2>
@@ -276,14 +336,19 @@
     </div>
   </aside>
 
+  <!-- Tiroir Profil, Statistiques & Succès -->
   <aside class="drawer" id="statsDr">
     <div class="drHead">
-      <h2>Statistiques</h2>
+      <h2>Profil, Stats & Succès</h2>
       <button class="b s" id="statsClose">✕</button>
     </div>
     <div class="drSection">
       <h3>Vue d'ensemble</h3>
       <div id="statsSummary"></div>
+    </div>
+    <div class="drSection">
+      <h3>Succès Hangar débloqués</h3>
+      <div id="achievementsGrid" class="achGrid"></div>
     </div>
     <div class="drSection">
       <h3>Répartition par lanceur</h3>
@@ -292,6 +357,68 @@
     <div class="drSection">
       <h3>Top 5 des jeux les plus joués</h3>
       <div id="statsTop"></div>
+    </div>
+  </aside>
+
+  <!-- Tiroir Compte, Amis & Chat -->
+  <aside class="drawer" id="socialDr">
+    <div class="drHead">
+      <h2>Compte, Amis & Chat</h2>
+      <button class="b s" id="socialClose">✕</button>
+    </div>
+
+    <div id="authBox" class="drSection">
+      <h3>Connexion ou Inscription</h3>
+      <label class="fld">Pseudo
+        <input id="authUser" type="text" placeholder="ex. Ellie_Williams" autocomplete="username">
+      </label>
+      <label class="fld">Mot de passe
+        <input id="authPass" type="password" placeholder="6 caractères minimum" autocomplete="current-password">
+      </label>
+      <div class="rowInput">
+        <button class="b" id="loginBtn" type="button">Se connecter</button>
+        <button class="b s" id="registerBtn" type="button">S'inscrire</button>
+      </div>
+      <small id="authErr" style="color:#f87171"></small>
+    </div>
+
+    <div id="socialLogged" style="display:none">
+      <div class="drSection">
+        <div class="profileBanner">
+          <div class="avatarCircle" id="meAvatar">?</div>
+          <div style="flex:1">
+            <b id="mePseudo">—</b>
+            <small id="meStatusTxt" style="display:block;color:#86efac">🟢 En ligne</small>
+          </div>
+          <button class="b s" id="logoutBtn" type="button">Déconnexion</button>
+        </div>
+      </div>
+
+      <div class="drSection">
+        <h3>Ajouter un ami</h3>
+        <div class="rowInput">
+          <input id="addFriendInput" type="text" placeholder="Pseudo de l'ami…">
+          <button class="b s" id="sendFriendReq" type="button">Ajouter</button>
+        </div>
+        <div id="incomingBox"></div>
+      </div>
+
+      <div class="drSection">
+        <h3>Mes amis</h3>
+        <div id="friendsList"></div>
+      </div>
+
+      <div class="drSection" id="chatPanel" style="display:none">
+        <div class="chatHeadRow">
+          <h3 id="chatTitle">Chat</h3>
+          <button class="b s" id="chatInviteBtn" type="button" style="padding:4px 8px;font-size:11px" title="Inviter dans ma session">🎮 Inviter</button>
+        </div>
+        <div id="chatMessages" class="chatMessages"></div>
+        <div class="rowInput">
+          <input id="chatInput" type="text" placeholder="Écrire un message…">
+          <button class="b" id="chatSend" type="button">Envoyer</button>
+        </div>
+      </div>
     </div>
   </aside>
 
