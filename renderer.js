@@ -1,5 +1,5 @@
 const $ = s => document.querySelector(s);
-const ACC = ['#7b93ff', '#2fd18b', '#ff6b81', '#f5a524', '#c084fc', '#22d3ee', '#f97316'];
+const ACC = ['#7b93ff', '#2fd18b', '#ff6b81', '#f5a524', '#c084fc', '#22d3ee', '#f97316', '#ec4899'];
 const STATUS_LABELS = {
   backlog: '🎯 À faire',
   playing: '🕹 En cours',
@@ -33,11 +33,18 @@ let lastPadAction = 0;
 let lastGuideToggle = 0;
 let hoveredCard = null;
 
+let selectMode = false;
+let selectedIds = new Set();
+let cmdOpen = false;
+let cmdIndex = 0;
+let breakTimer = null;
+
 let socialToken = localStorage.getItem('hangar_social_token') || '';
 let socialProfile = null;
 let activeChatFriend = '';
 let chatHistory = [];
 let socialWs = null;
+let unreadMessages = 0;
 
 let S = {
   accent: ACC[0],
@@ -45,14 +52,19 @@ let S = {
   ratio: 'portrait',
   size: 175,
   gap: 18,
+  radius: 15,
   sort: 'name',
   view: 'grid',
   showContinue: true,
   showHero: true,
+  showProgress: true,
   compact: false,
   anim: true,
+  holo: true,
+  gridFx: false,
   glass: true,
   bpSound: true,
+  breakReminder: '0',
   minimize: false,
   restoreOnExit: false,
   showPlayPill: true,
@@ -64,6 +76,50 @@ let S = {
   hiddenStores: []
 };
 
+/* --- Effet visuel Confettis / Particules --- */
+function launchConfetti() {
+  if (!S.anim) return;
+  const canvas = $('#fxCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  const colors = [S.accent, '#22d3ee', '#2fd18b', '#fbbf24', '#f472b6'];
+  const pieces = Array.from({ length: 75 }, () => ({
+    x: canvas.width * (0.2 + Math.random() * 0.6),
+    y: canvas.height * 0.35,
+    vx: (Math.random() - 0.5) * 11,
+    vy: -Math.random() * 10 - 3,
+    size: 5 + Math.random() * 6,
+    color: colors[Math.floor(Math.random() * colors.length)],
+    rot: Math.random() * Math.PI * 2,
+    vrot: (Math.random() - 0.5) * 0.25
+  }));
+
+  let frame = 0;
+  function step() {
+    frame++;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const p of pieces) {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.32;
+      p.rot += p.vrot;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = Math.max(0, 1 - frame / 95);
+      ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
+      ctx.restore();
+    }
+    if (frame < 95) requestAnimationFrame(step);
+    else ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  requestAnimationFrame(step);
+}
+
+/* --- Audio Mode Console --- */
 const bpAudio = {
   ctx: null,
   ensure() {
@@ -109,9 +165,7 @@ const bpAudio = {
       });
     });
   },
-  move() {
-    this.tone(520, { type: 'sine', dur: 0.065, gain: 0.06, slideTo: 640 });
-  },
+  move() { this.tone(520, { type: 'sine', dur: 0.065, gain: 0.06, slideTo: 640 }); },
   tab() {
     this.tone(392, { type: 'triangle', dur: 0.11, gain: 0.065 });
     this.tone(587.33, { type: 'sine', dur: 0.16, gain: 0.06, delay: 0.055 });
@@ -129,9 +183,7 @@ const bpAudio = {
     this.tone(440, { type: 'triangle', dur: 0.16, gain: 0.075, delay: 0.08 });
     this.tone(659.25, { type: 'sine', dur: 0.36, gain: 0.08, delay: 0.16 });
   },
-  stop() {
-    this.tone(420, { type: 'sine', dur: 0.16, gain: 0.07, slideTo: 210 });
-  },
+  stop() { this.tone(420, { type: 'sine', dur: 0.16, gain: 0.07, slideTo: 210 }); },
   exit() {
     this.tone(523.25, { type: 'triangle', dur: 0.12, gain: 0.06 });
     this.tone(349.23, { type: 'sine', dur: 0.2, gain: 0.06, delay: 0.07, slideTo: 261.63 });
@@ -180,7 +232,7 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('on'), 2600);
+  toastTimer = setTimeout(() => el.classList.remove('on'), 2800);
 }
 
 const saveS = () => api.saveSettings({ ...S, collections });
@@ -192,20 +244,35 @@ function closeAllDrawers() {
   closeInfo();
 }
 
+function setupBreakReminder() {
+  clearInterval(breakTimer);
+  const mins = Number(S.breakReminder || 0);
+  if (!mins) return;
+  breakTimer = setInterval(() => {
+    if (runningIds.size > 0) {
+      toast(`☕ Rappel bien-être : tu joues depuis ${mins >= 60 ? `${mins / 60} h` : `${mins} min`}, pense à faire une pause !`);
+    }
+  }, mins * 60 * 1000);
+}
+
 function applySettings() {
   const root = document.documentElement.style;
   root.setProperty('--accent', S.accent);
   root.setProperty('--size', `${S.size}px`);
   root.setProperty('--gap', `${S.gap || 18}px`);
+  root.setProperty('--radius', `${S.radius ?? 15}px`);
   const ratios = { portrait: '2 / 3', square: '1 / 1', wide: '16 / 9' };
   root.setProperty('--ratio', ratios[S.ratio] || '2 / 3');
 
   document.body.dataset.theme = S.theme || 'nebula';
   document.body.classList.toggle('compact', !!S.compact);
   document.body.classList.toggle('noanim', !S.anim);
+  document.body.classList.toggle('holo', S.holo !== false);
+  document.body.classList.toggle('gridfx', !!S.gridFx);
   document.body.classList.toggle('noglass', S.glass === false);
   $('#vw').textContent = S.view === 'grid' ? 'Liste' : 'Grille';
   syncSoundButton();
+  setupBreakReminder();
 }
 
 function getFilteredGames() {
@@ -264,12 +331,26 @@ function updateSummary() {
   $('#st').textContent = shown === visible.length ? `${visible.length} jeux` : `${shown} / ${visible.length} jeux`;
 
   const totalSec = visible.reduce((sum, g) => sum + (g.play || 0), 0);
+  const doneCount = visible.filter(g => g.status === 'done' || g.status === '100').length;
+  const pct = visible.length ? Math.round((doneCount / visible.length) * 100) : 0;
+
   $('#totPlay').textContent = [
     runningIds.size ? `${runningIds.size} lancé${runningIds.size > 1 ? 's' : ''}` : '',
-    totalSec >= 60 ? `Temps cumulé : ${dur(totalSec)}` : ''
+    S.showProgress !== false && visible.length ? `Terminés : ${doneCount}/${visible.length} (${pct} %)` : '',
+    totalSec >= 60 ? `Cumul : ${dur(totalSec)}` : ''
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+function updateBulkBar() {
+  $('#selectModeBtn').classList.toggle('activeBtn', selectMode);
+  $('#bulkBar').style.display = selectMode ? 'flex' : 'none';
+  if (!selectMode) return;
+  $('#bulkCount').textContent = `${selectedIds.size} jeu${selectedIds.size > 1 ? 'x' : ''} sélectionné${selectedIds.size > 1 ? 's' : ''}`;
+  $('#bulkCol').innerHTML =
+    `<option value="">Ajouter à une collection…</option>` +
+    collections.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
 }
 
 function renderContinueRow() {
@@ -363,6 +444,7 @@ function renderHero() {
 
 function renderCard(g, index) {
   const isRunning = runningIds.has(g.id);
+  const isSelected = selectMode && selectedIds.has(g.id);
   const playTxt = dur(g.play);
   const subParts = [g.store];
   if (g.missing) subParts.push('⚠ Introuvable');
@@ -400,12 +482,12 @@ function renderCard(g, index) {
     ? ` data-fallbacks="${esc(JSON.stringify(g.fallbackCovers))}"`
     : '';
 
-  return `<div class="card ${isRunning ? 'running' : ''} ${g.missing ? 'missing' : ''}" style="--i:${Math.min(index, 24)}" data-id="${esc(g.id)}">
+  return `<div class="card ${isRunning ? 'running' : ''} ${g.missing ? 'missing' : ''} ${isSelected ? 'selectedCard' : ''}" style="--i:${Math.min(index, 24)}" data-id="${esc(g.id)}">
     <div class="cv" style="background:${bgOf(g.name)}">
       ${esc(g.name[0] || '?')}
       ${g.cover ? `<img src="${esc(g.cover)}"${fallbacksAttr} alt="">` : ''}
+      ${selectMode ? `<span class="selectCheck">${isSelected ? '✓' : ''}</span>` : `<span class="badge">${esc(g.store)}</span>`}
       ${runningOverlay}
-      <span class="badge">${esc(g.store)}</span>
       ${padBadge}
       ${statusBadge}
       ${S.showPlayPill !== false && playTxt ? `<span class="playPill">${esc(playTxt)}</span>` : ''}
@@ -458,6 +540,7 @@ function render() {
     : '<div class="e">Aucun jeu ici. Vérifiez vos lanceurs, vos filtres ou utilisez « + Jeu ».</div>';
 
   updateSummary();
+  updateBulkBar();
   if (bigPicture) renderBigPicture();
 }
 
@@ -471,6 +554,143 @@ async function scan() {
   applySettings();
   render();
   if (inspectedId) openInfo(inspectedId, true);
+}
+
+/* --- Palette de commandes Ctrl+K --- */
+function getCommandItems(queryText) {
+  const ql = queryText.trim().toLowerCase();
+  const baseCommands = [
+    { label: '🎮 Ouvrir le Mode Console', hint: 'B', run: () => openBigPicture() },
+    { label: '🎲 Lancer un jeu au hasard', hint: 'R', run: () => rollRandom() },
+    { label: '▶ Reprendre le dernier jeu', hint: '', run: () => $('#lastBtn').click() },
+    { label: '👥 Ouvrir Amis & Chat', hint: '', run: () => $('#friendsBtn').click() },
+    { label: '🏆 Ouvrir Profil, Stats & Succès', hint: '', run: () => openStats() },
+    { label: '☑ Activer / Quitter la sélection multiple', hint: '', run: () => toggleSelectMode() },
+    { label: '⚙ Ouvrir les Paramètres', hint: '', run: () => $('#cfg').click() },
+    { label: '↻ Actualiser la bibliothèque', hint: 'F5', run: () => scan() }
+  ];
+
+  const matchingCmds = baseCommands.filter(c => !ql || c.label.toLowerCase().includes(ql));
+  const matchingGames = games
+    .filter(g => !g.hidden && (!ql || g.name.toLowerCase().includes(ql) || g.store.toLowerCase().includes(ql)))
+    .slice(0, 8)
+    .map(g => ({
+      label: `▶ Jouer à ${g.name}`,
+      hint: g.store,
+      run: () => play(g)
+    }));
+
+  return [...matchingCmds, ...matchingGames];
+}
+
+function renderCmdResults() {
+  const items = getCommandItems($('#cmdInput').value || '');
+  if (cmdIndex >= items.length) cmdIndex = 0;
+  $('#cmdResults').innerHTML = items.length
+    ? items
+        .map(
+          (it, idx) => `<div class="cmdItem ${idx === cmdIndex ? 'active' : ''}" data-cmdidx="${idx}">
+            <span>${esc(it.label)}</span>
+            <small>${esc(it.hint)}</small>
+          </div>`
+        )
+        .join('')
+    : '<small style="padding:12px;color:var(--muted)">Aucun résultat.</small>';
+}
+
+function openCmdPalette() {
+  cmdOpen = true;
+  cmdIndex = 0;
+  $('#cmdInput').value = '';
+  $('#cmdOverlay').classList.add('on');
+  $('#cmdOverlay').setAttribute('aria-hidden', 'false');
+  renderCmdResults();
+  setTimeout(() => $('#cmdInput').focus(), 20);
+}
+
+function closeCmdPalette() {
+  cmdOpen = false;
+  $('#cmdOverlay').classList.remove('on');
+  $('#cmdOverlay').setAttribute('aria-hidden', 'true');
+}
+
+$('#cmdBtn').onclick = openCmdPalette;
+$('#cmdOverlay').addEventListener('click', e => {
+  if (e.target === $('#cmdOverlay')) closeCmdPalette();
+});
+$('#cmdInput').oninput = () => {
+  cmdIndex = 0;
+  renderCmdResults();
+};
+$('#cmdResults').addEventListener('click', e => {
+  const row = e.target.closest('[data-cmdidx]');
+  if (!row) return;
+  const item = getCommandItems($('#cmdInput').value || '')[Number(row.dataset.cmdidx)];
+  closeCmdPalette();
+  if (item) item.run();
+});
+
+/* --- Sélection multiple --- */
+function toggleSelectMode() {
+  selectMode = !selectMode;
+  selectedIds.clear();
+  render();
+}
+
+$('#selectModeBtn').onclick = toggleSelectMode;
+$('#bulkCancel').onclick = () => {
+  selectMode = false;
+  selectedIds.clear();
+  render();
+};
+$('#bulkSelectAll').onclick = () => {
+  const visibleIds = getFilteredGames().map(g => g.id);
+  if (selectedIds.size === visibleIds.length) selectedIds.clear();
+  else selectedIds = new Set(visibleIds);
+  render();
+};
+$('#bulkStatus').onchange = async e => {
+  const val = e.target.value;
+  if (!val || !selectedIds.size) return;
+  for (const id of selectedIds) await api.updateGame(id, { status: val });
+  e.target.value = '';
+  if (val === 'done' || val === '100') launchConfetti();
+  toast(`Statut mis à jour pour ${selectedIds.size} jeu(x)`);
+  await scan();
+};
+$('#bulkCol').onchange = async e => {
+  const col = e.target.value;
+  if (!col || !selectedIds.size) return;
+  for (const id of selectedIds) {
+    const g = games.find(x => x.id === id);
+    if (!g) continue;
+    const cols = [...new Set([...(g.collections || []), col])];
+    await api.updateGame(id, { collections: cols });
+  }
+  e.target.value = '';
+  toast(`Ajouté à « ${col} »`);
+  await scan();
+};
+$('#bulkFav').onclick = async () => {
+  if (!selectedIds.size) return;
+  for (const id of selectedIds) await api.fav(id);
+  toast(`Favoris basculés pour ${selectedIds.size} jeu(x)`);
+  await scan();
+};
+$('#bulkHide').onclick = async () => {
+  if (!selectedIds.size) return;
+  for (const id of selectedIds) await api.hide(id, true);
+  selectedIds.clear();
+  toast('Jeux masqués');
+  await scan();
+};
+
+/* --- Système Amis & Chat --- */
+function updateUnreadBadge() {
+  const badge = $('#unreadBadge');
+  if (!badge) return;
+  badge.style.display = unreadMessages > 0 ? 'inline-flex' : 'none';
+  badge.textContent = unreadMessages > 9 ? '9+' : String(unreadMessages);
 }
 
 async function socialApi(route, method = 'GET', body = null) {
@@ -519,6 +739,12 @@ function renderSocialDrawer() {
   if (!logged) return;
 
   $('#mePseudo').textContent = socialProfile.username;
+  const av = $('#meAvatar');
+  av.textContent = (socialProfile.username[0] || '?').toUpperCase();
+  av.style.background = bgOf(socialProfile.username);
+
+  const activeNames = [...runningIds].map(id => games.find(g => g.id === id)?.name).filter(Boolean);
+  $('#meStatusTxt').textContent = activeNames.length ? `🎮 Joue à ${activeNames.join(', ')}` : '🟢 En ligne';
 
   $('#incomingBox').innerHTML = (socialProfile.incoming || []).length
     ? socialProfile.incoming
@@ -542,9 +768,12 @@ function renderSocialDrawer() {
             ? f.playing ? `🎮 Joue à ${f.playing}` : '🟢 En ligne'
             : '⚫ Hors ligne';
           return `<div class="friendRow">
-            <div>
-              <b>${esc(f.username)}</b>
-              <small style="display:block;color:var(--muted)">${esc(statusTxt)}</small>
+            <div style="display:flex;align-items:center;gap:9px;min-width:0">
+              <div class="avatarCircle" style="width:30px;height:30px;font-size:13px;background:${bgOf(f.username)}">${esc((f.username[0] || '?').toUpperCase())}</div>
+              <div style="min-width:0">
+                <b>${esc(f.username)}</b>
+                <small style="display:block;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(statusTxt)}</small>
+              </div>
             </div>
             <div class="rowInput">
               <button type="button" class="b s" data-chat="${esc(f.username)}" style="padding:4px 8px;font-size:11px">💬 Chat</button>
@@ -584,10 +813,13 @@ function connectSocialWs() {
       if (msg.type === 'friends_updated') {
         await refreshSocialProfile();
       } else if (msg.type === 'chat_message') {
-        if (activeChatFriend && msg.peer.toLowerCase() === activeChatFriend.toLowerCase()) {
+        const drawerOpen = $('#socialDr').classList.contains('on');
+        if (drawerOpen && activeChatFriend && msg.peer.toLowerCase() === activeChatFriend.toLowerCase()) {
           chatHistory.push(msg.message);
           renderChatMessages();
         } else if (msg.message.from !== socialProfile?.username) {
+          unreadMessages++;
+          updateUnreadBadge();
           toast(`💬 ${msg.message.from} : ${msg.message.text}`);
         }
       }
@@ -604,6 +836,7 @@ async function openChatWith(friendName) {
   renderChatMessages();
 }
 
+/* --- Lancement & Arrêt --- */
 async function play(g) {
   if (!g || busy) return;
   if (g.missing) {
@@ -715,9 +948,11 @@ function openInfo(id, silent = false) {
   $('#edSave').onclick = async () => {
     const hrs = parseFloat($('#edHours').value);
     const chosenCols = [...$('#edCols').querySelectorAll('[data-edcol]:checked')].map(el => el.dataset.edcol);
+    const newStatus = $('#edStatus').value;
+    const prevStatus = g.status;
     await api.updateGame(g.id, {
       name: $('#edName').value,
-      status: $('#edStatus').value,
+      status: newStatus,
       gamepad: $('#edGamepad').checked,
       collections: chosenCols,
       rating: selectedRating,
@@ -727,7 +962,12 @@ function openInfo(id, silent = false) {
       note: $('#edNote').value,
       play: Number.isFinite(hrs) ? Math.round(hrs * 3600) : g.play
     });
-    toast('Modifications enregistrées');
+    if ((newStatus === 'done' || newStatus === '100') && prevStatus !== newStatus) {
+      launchConfetti();
+      toast(`🎉 Félicitations pour ${g.name} !`);
+    } else {
+      toast('Modifications enregistrées');
+    }
     await scan();
   };
 
@@ -795,6 +1035,7 @@ function closeInfo() {
   $('#infoDr').classList.remove('on');
 }
 
+/* --- Profil, Statistiques & Succès --- */
 function openStats() {
   closeAllDrawers();
   const visible = games.filter(g => !g.hidden);
@@ -802,17 +1043,33 @@ function openStats() {
   const playedCount = visible.filter(g => g.play > 0 || g.last > 0).length;
   const favCount = visible.filter(g => g.fav).length;
   const doneCount = visible.filter(g => g.status === 'done' || g.status === '100').length;
-  const missingCount = visible.filter(g => g.missing).length;
+  const hundredCount = visible.filter(g => g.status === '100').length;
+  const storesCount = new Set(visible.map(g => g.store)).size;
 
   $('#statsSummary').innerHTML = [
     `<div class="metaRow"><span>Total des jeux</span><b>${visible.length}</b></div>`,
     `<div class="metaRow"><span>Jeux lancés / joués</span><b>${playedCount} (${visible.length ? Math.round((playedCount / visible.length) * 100) : 0} %)</b></div>`,
     `<div class="metaRow"><span>Jeux terminés</span><b>${doneCount}</b></div>`,
     `<div class="metaRow"><span>Favoris</span><b>${favCount}</b></div>`,
-    missingCount ? `<div class="metaRow"><span>Fichiers manquants</span><b>${missingCount}</b></div>` : '',
     `<div class="metaRow"><span>Temps de jeu total</span><b>${esc(durFull(totalSec))}</b></div>`
-  ]
-    .filter(Boolean)
+  ].join('');
+
+  const achievements = [
+    { title: '📚 Collectionneur', desc: 'Posséder au moins 25 jeux', ok: visible.length >= 25 },
+    { title: '🌐 Multi-plateforme', desc: '3 lanceurs différents ou plus', ok: storesCount >= 3 },
+    { title: '⏱ Marathonien', desc: 'Cumuler 50 heures de jeu', ok: totalSec >= 50 * 3600 },
+    { title: '✅ Finisseur', desc: 'Terminer au moins 5 jeux', ok: doneCount >= 5 },
+    { title: '🏆 Perfectionniste', desc: 'Un jeu terminé à 100 %', ok: hundredCount >= 1 },
+    { title: '👥 Sociable', desc: 'Connecté avec au moins 1 ami', ok: (socialProfile?.friends?.length || 0) >= 1 }
+  ];
+
+  $('#achievementsGrid').innerHTML = achievements
+    .map(
+      a => `<div class="achCard ${a.ok ? 'unlocked' : ''}">
+        <b>${esc(a.title)}</b>
+        <small>${esc(a.desc)}</small>
+      </div>`
+    )
     .join('');
 
   const byStore = {};
@@ -830,6 +1087,7 @@ function openStats() {
   $('#statsDr').classList.add('on');
 }
 
+/* --- Mode Console --- */
 function updateBpClock() {
   if (document.hidden || !bigPicture) return;
   const el = $('#bpClock');
@@ -970,6 +1228,7 @@ function closeBigPicture() {
   if (api.setFullscreen) api.setFullscreen(false);
 }
 
+/* --- Écouteurs IPC & DOM --- */
 api.onGameState(({ id, running, runningIds: ids }) => {
   if (Array.isArray(ids)) runningIds = new Set(ids);
   else if (id) running ? runningIds.add(id) : runningIds.delete(id);
@@ -1054,7 +1313,16 @@ $('#grid').addEventListener('click', async e => {
     if (g) { await api.hide(g.id, !g.hidden); return scan(); }
   }
   const card = e.target.closest('.card');
-  if (card) play(games.find(x => x.id === card.dataset.id));
+  if (!card) return;
+
+  if (selectMode) {
+    const id = card.dataset.id;
+    if (selectedIds.has(id)) selectedIds.delete(id);
+    else selectedIds.add(id);
+    return render();
+  }
+
+  play(games.find(x => x.id === card.dataset.id));
 });
 
 $('#grid').addEventListener('contextmenu', e => {
@@ -1181,6 +1449,8 @@ $('#statsBtn').onclick = openStats;
 
 $('#friendsBtn').onclick = async () => {
   closeAllDrawers();
+  unreadMessages = 0;
+  updateUnreadBadge();
   $('#socialDr').classList.add('on');
   await refreshSocialProfile();
 };
@@ -1258,10 +1528,10 @@ $('#friendsList').addEventListener('click', async e => {
   }
 });
 
-async function sendChatMessage() {
-  const text = ($('#chatInput').value || '').trim();
+async function sendChatMessage(overrideText = '') {
+  const text = (overrideText || $('#chatInput').value || '').trim();
   if (!text || !activeChatFriend) return;
-  $('#chatInput').value = '';
+  if (!overrideText) $('#chatInput').value = '';
   try {
     await socialApi(`/api/chat/${encodeURIComponent(activeChatFriend)}`, 'POST', { text });
   } catch (err) {
@@ -1269,8 +1539,15 @@ async function sendChatMessage() {
   }
 }
 
-$('#chatSend').onclick = sendChatMessage;
+$('#chatSend').onclick = () => sendChatMessage();
 $('#chatInput').onkeydown = e => { if (e.key === 'Enter') sendChatMessage(); };
+$('#chatInviteBtn').onclick = () => {
+  const activeNames = [...runningIds].map(id => games.find(g => g.id === id)?.name).filter(Boolean);
+  const inviteTxt = activeNames.length
+    ? `🎮 Tu me rejoins sur ${activeNames[0]} ?`
+    : '🎮 Tu es dispo pour jouer ensemble ?';
+  sendChatMessage(inviteTxt);
+};
 
 $('#vw').onclick = () => { S.view = S.view === 'grid' ? 'list' : 'grid'; saveS(); applySettings(); render(); };
 
@@ -1324,13 +1601,19 @@ function syncDrawer() {
   $('#szVal').textContent = S.size;
   $('#gap').value = S.gap || 18;
   $('#gapVal').textContent = S.gap || 18;
+  $('#rad').value = S.radius ?? 15;
+  $('#radVal').textContent = S.radius ?? 15;
   $('#so').value = S.sort;
   $('#showContinue').checked = S.showContinue !== false;
   $('#showHero').checked = S.showHero !== false;
+  $('#showProgress').checked = S.showProgress !== false;
   $('#compact').checked = !!S.compact;
   $('#an').checked = S.anim;
+  $('#holo').checked = S.holo !== false;
+  $('#gridFx').checked = !!S.gridFx;
   $('#glass').checked = S.glass !== false;
   $('#bpSound').checked = S.bpSound !== false;
+  $('#breakReminder').value = String(S.breakReminder || '0');
   $('#mn').checked = S.minimize;
   $('#rsExit').checked = !!S.restoreOnExit;
   $('#sp').checked = S.showPlayPill !== false;
@@ -1384,13 +1667,18 @@ $('#theme').onchange = e => { S.theme = e.target.value; applySettings(); saveS()
 $('#ratio').onchange = e => { S.ratio = e.target.value; applySettings(); saveS(); };
 $('#sz').oninput = e => { S.size = +e.target.value; $('#szVal').textContent = S.size; applySettings(); saveS(); };
 $('#gap').oninput = e => { S.gap = +e.target.value; $('#gapVal').textContent = S.gap; applySettings(); saveS(); };
+$('#rad').oninput = e => { S.radius = +e.target.value; $('#radVal').textContent = S.radius; applySettings(); saveS(); };
 $('#so').onchange = e => { S.sort = e.target.value; saveS(); render(); };
 $('#showContinue').onchange = e => { S.showContinue = e.target.checked; saveS(); render(); };
 $('#showHero').onchange = e => { S.showHero = e.target.checked; saveS(); render(); };
+$('#showProgress').onchange = e => { S.showProgress = e.target.checked; saveS(); render(); };
 $('#compact').onchange = e => { S.compact = e.target.checked; applySettings(); saveS(); };
 $('#an').onchange = e => { S.anim = e.target.checked; applySettings(); saveS(); };
+$('#holo').onchange = e => { S.holo = e.target.checked; applySettings(); saveS(); };
+$('#gridFx').onchange = e => { S.gridFx = e.target.checked; applySettings(); saveS(); };
 $('#glass').onchange = e => { S.glass = e.target.checked; applySettings(); saveS(); };
 $('#bpSound').onchange = e => { S.bpSound = e.target.checked; syncSoundButton(); saveS(); };
+$('#breakReminder').onchange = e => { S.breakReminder = e.target.value; applySettings(); saveS(); };
 $('#mn').onchange = e => { S.minimize = e.target.checked; saveS(); };
 $('#rsExit').onchange = e => { S.restoreOnExit = e.target.checked; saveS(); };
 $('#sp').onchange = e => { S.showPlayPill = e.target.checked; saveS(); render(); };
@@ -1423,8 +1711,30 @@ $('#imp').onclick = async () => {
   if (await api.importMeta()) { toast('Sauvegarde restaurée'); await scan(); }
 };
 
+/* --- Clavier & Manette --- */
 document.addEventListener('keydown', e => {
   const inInput = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (cmdOpen) closeCmdPalette();
+    else openCmdPalette();
+    return;
+  }
+
+  if (cmdOpen) {
+    const items = getCommandItems($('#cmdInput').value || '');
+    if (e.key === 'Escape') { e.preventDefault(); closeCmdPalette(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); cmdIndex = (cmdIndex + 1) % Math.max(items.length, 1); renderCmdResults(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); cmdIndex = (cmdIndex - 1 + Math.max(items.length, 1)) % Math.max(items.length, 1); renderCmdResults(); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const chosen = items[cmdIndex];
+      closeCmdPalette();
+      if (chosen) chosen.run();
+    }
+    return;
+  }
 
   if (bigPicture) {
     const current = getFilteredGames()[bpIndex];
@@ -1446,7 +1756,10 @@ document.addEventListener('keydown', e => {
     return;
   }
 
-  if (e.key === 'Escape') closeAllDrawers();
+  if (e.key === 'Escape') {
+    closeAllDrawers();
+    if (selectMode) toggleSelectMode();
+  }
   if (e.key === '/' && !inInput) { e.preventDefault(); $('#q').focus(); }
   if (e.key.toLowerCase() === 'b' && !inInput && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openBigPicture(); }
   if (e.key.toLowerCase() === 'r' && !inInput && !e.ctrlKey && !e.metaKey) { e.preventDefault(); rollRandom(); }
